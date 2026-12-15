@@ -1,4 +1,5 @@
 """Shared helpers: run a timesheet script as a CLI against a throwaway config dir and git repos."""
+import datetime as dt
 import json
 import os
 import pathlib
@@ -18,6 +19,7 @@ class ScriptTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = pathlib.Path(os.path.realpath(self._tmp.name))
         self.env = {**os.environ, "XDG_CONFIG_HOME": str(self.tmp / "config"),
+                    "CLAUDE_CONFIG_DIR": str(self.tmp / "claude"),
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                     "TZ": "Asia/Taipei"}
 
@@ -55,6 +57,19 @@ class ScriptTest(unittest.TestCase):
             fh.write("x\n" * lines)
         self.git(repo, "add", ".")
         self.git(repo, "-c", f"user.email={email}", "commit", "-q", "-m", subject, date=date)
+
+    def claude_session(self, cwd, times, branch="main", name="s1"):
+        """Write a Claude session transcript whose lines were logged in `cwd` at `times` (ISO
+        with offset). Timestamps are stored in UTC with a Z suffix, as Claude Code writes them."""
+        folder = self.tmp / "claude/projects" / "proj"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"{name}.jsonl").open("a") as fh:
+            fh.write(json.dumps({"type": "summary", "sessionId": name}) + "\n")
+            for t in times:
+                utc = dt.datetime.fromisoformat(t).astimezone(dt.timezone.utc)
+                fh.write(json.dumps({
+                    "type": "user", "sessionId": name, "cwd": str(cwd), "gitBranch": branch,
+                    "timestamp": utc.strftime("%Y-%m-%dT%H:%M:%S.000Z")}) + "\n")
 
     def fake_herdr(self, workspaces, current=None):
         """Put a fake `herdr` on PATH whose `pane list --workspace <id>` returns panes with the

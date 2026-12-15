@@ -1,6 +1,6 @@
 # Timesheet tools
 
-A toolkit that turns the user's own git commits into reviewed time entries on a work-tracking platform. Redmine is one platform among possibly several.
+A toolkit that turns the user's own git commits, timed by their Claude sessions, into reviewed time entries on a work-tracking platform. Redmine is one platform among possibly several.
 
 ## Language
 
@@ -42,9 +42,17 @@ _Avoid_: type, category
 The hours each day with commits should total after Top-up; 8 by default.
 _Avoid_: quota, 8h rule
 
-**Session**:
-A run of one Repo branch's commits on the same day with no gap over the session gap.
-_Avoid_: work block, span
+**Commit session**:
+A run of one Repo branch's commits on the same day with no gap over the session gap. It says what was done and for which work item, not how long it took.
+_Avoid_: session (alone), work block
+
+**Claude session** (工作階段):
+One Claude Code conversation recorded on this machine; each of its messages carries a time and the directory it ran in.
+_Avoid_: session (alone), chat, pane
+
+**Measured hours** (實測時數):
+A Repo's hours on one day: the time covered by its Claude sessions' messages, gaps over the idle limit left out and overlapping Claude sessions counted once.
+_Avoid_: estimated hours (for this), active time, 活動時間
 
 **Timesheet** (工時表):
 The review table of proposed Time entries for a date range, shown before anything is submitted.
@@ -55,5 +63,5 @@ Hours added to a day's rows so the day reaches the target, split by changed line
 _Avoid_: padding, fill
 
 **Unmapped** (未對應):
-A row whose commits match no single work item; it is never submitted and gets no Top-up.
+A row whose commits match no single work item, or a day of Claude sessions with no commits; it is never submitted and gets no Top-up.
 _Avoid_: orphan, unknown

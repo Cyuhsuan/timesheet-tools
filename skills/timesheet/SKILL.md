@@ -88,7 +88,7 @@ dates back in the first line of the reply.
 ## 2. Collect
 
 ```bash
-python3 <skill-dir>/scripts/collect.py --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--repo <path> ...]
+python3 <skill-dir>/scripts/collect.py --since <YYYY-MM-DD> [--until <YYYY-MM-DD>] [--repo <path> ...] [--idle-hours <h>]
 ```
 
 Pass `--repo` only when the user narrowed this run to particular Repos ("只報 a-repo"). It does
@@ -103,8 +103,21 @@ Exit 1 with an `error`:
 
 Otherwise it returns, for each Repo, the user's own
 non-merge commits (author = that repo's `user.email`, filtered on author date) grouped by branch
-into **sessions**: consecutive commits no more than 2 h apart on the same day.
-`estimated_hours` = (last − first commit) + 0.5 h lead time, rounded to 0.5, minimum 0.5.
+into **Commit sessions**: consecutive commits no more than 2 h apart on the same day. Commits
+decide which work item a row maps to and how many lines it changed; they do not decide hours.
+
+Hours come from the **Claude sessions** that ran inside each Repo (its worktrees included). Each
+Repo's `activity` lists, per day, the **Measured hours**: the time covered by Claude session
+message timestamps, with gaps over the idle limit (2 h; `--idle-hours` when the user asks for
+another) left out and overlapping sessions counted once, rounded to 0.5, minimum 0.5. The
+script already shares a day's Measured hours over that day's Commit sessions by √(changed
+lines), so each session's `estimated_hours` is ready to sum, with `hours_source: "claude"`.
+
+- `hours_source: "commits"` — the day has commits but no Claude session in that Repo (work done
+  outside Claude, or transcripts already cleaned up). `estimated_hours` falls back to
+  (last − first commit) + 0.5 h lead time. Say so in the row's 依據.
+- An `activity` day with `has_commits: false` — Claude sessions but no commit. It becomes one
+  未對應 row in stage 4 carrying its Measured hours, for the user to map or drop.
 
 Also reported: `missing_repos` — Scope entries whose path is gone or no longer a repo — and
 `uncommitted` changes. Missing Repos are skipped, never removed from the Scope automatically;
@@ -136,8 +149,8 @@ file's **Already logged** call.
 
 ### Rows
 
-Commit gaps miss reading, meetings and debugging, so each day with commits is topped up to the
-Daily target,
+Measured hours miss meetings and work done away from Claude, so each day with rows is topped up
+to the Daily target,
 and the review table is rendered by script. You prepare one file, `rows.json` in the
 scratchpad; the scripts do all arithmetic and all formatting.
 
@@ -156,6 +169,11 @@ scratchpad; the scripts do all arithmetic and all formatting.
 
 - `hours` = the row's summed `estimated_hours`; `lines` = the row's summed session `lines`
   (changed lines, lockfiles and generated files excluded).
+- An `activity` day with `has_commits: false` is one row per Repo and date: `hours` = its
+  Measured hours, `lines` 0, `allocatable: false`, no `ticket`, `mapping` 未對應, `basis` = its
+  spans and branches (e.g. `09:00–10:00 Claude 工作階段，無 commit (spike)`), `sessions` = its
+  spans with the Repo. Use the branches and the Repo's spec docs to suggest a work item in the
+  reply, but leave the row 未對應 until the user picks one.
 - `logged` = hours already on the Platform per date; `existing_entries` = the ticket+date pairs
   already there. Both from the **Already logged** call.
 - `missing_repos` = collect.py's `missing_repos`, as-is.
@@ -167,7 +185,8 @@ scratchpad; the scripts do all arithmetic and all formatting.
   `review` or `discussion` only when every commit in the row is clearly that kind of work.
 - `summary` (說明): one Traditional Chinese line summarising the commit subjects — what was
   done, not how.
-- `basis` (依據): session times and short hashes, e.g. `14:19–15:47 d26b18a…378e3fa (7)`.
+- `basis` (依據): session times and short hashes, e.g. `14:19–15:47 d26b18a…378e3fa (7)`;
+  append `（commit 估算）` when the hours came from `hours_source: "commits"`.
 - `mapping` (對應方式): the stage 3 rule that matched.
 - `sessions`: every session merged into the row, with its Repo — used to flag parallel work.
 

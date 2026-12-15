@@ -1,11 +1,11 @@
 # timesheet-tools
 
-報工時工具包（Claude Code plugin）：把自己的 git commits 轉成經過審核的工時紀錄，送到工時平台。
+報工時工具包（Claude Code plugin）：把自己的 git commits 轉成經過審核的工時紀錄，送到工時平台；時數依 Claude 工作階段的紀錄實測。
 目前支援的平台：Redmine。
 
 | Skill | 用途 |
 | --- | --- |
-| `timesheet` | 報工時：收集檢查範圍（Scope）內各 repo 的 git commits → 對應平台上的票 → 每天補滿 8 h → 草稿審核 → 確認後送出 |
+| `timesheet` | 報工時：收集檢查範圍（Scope）內各 repo 的 git commits 與 Claude 工作階段 → 對應平台上的票 → 每天補滿 8 h → 草稿審核 → 確認後送出 |
 | `redmine` | Redmine 平台附帶工具：查單、列出指派給我的單、留言、改狀態、單筆記工時、把單轉成規格草稿 |
 
 ## 安裝
@@ -37,6 +37,11 @@
 
 設定檔在 `$XDG_CONFIG_HOME/timesheet-tools/config.json`（預設 `~/.config/...`），只存平台、活動、
 每日目標與檢查範圍，不存網址或 API key，也不進版控。
+
+時數來自各 repo 內 Claude 工作階段的訊息時間（`~/.claude/projects`）：間隔超過 2 小時視為離開、不計入，
+同時開多個工作階段只算一次；commit 只用來對應票與依改動行數拆分。當天有 commit 但找不到工作階段時
+（不是用 Claude 做的，或紀錄已被清除）退回用 commit 間隔估算；有工作階段但沒有 commit 的日子列為未對應。
+Claude Code 預設只保留約 30 天的工作階段紀錄，補報更早的日期會退回 commit 估算。
 
 補分配依改動行數的 √ 比例分配，不是實測時間；工時表格式由腳本固定產出。
 

@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
-"""Collect the user's commits from every Repo in the Scope and group them into work sessions.
+"""Collect the user's commits from every Repo in the Scope, group them into Commit sessions, and
+measure each Repo's hours from the Claude sessions that ran inside it.
 
 Usage: collect.py [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--repo PATH ...]
-                  [--gap-hours 2] [--lead-hours 0.5]
+                  [--idle-hours 2] [--gap-hours 2] [--lead-hours 0.5]
 
 `--repo` (repeatable) narrows this run to those Repos; each must already be in the Scope.
 Prints JSON to stdout. On an empty Scope or a `--repo` outside it, prints {"error": ...} and
-exits 1. Read-only: runs `git rev-parse`, `git worktree`, `git log`, `git status`.
+exits 1. Read-only: runs `git rev-parse`, `git worktree`, `git log`, `git status`, and reads the
+Claude session transcripts under $CLAUDE_CONFIG_DIR/projects (default ~/.claude/projects).
+
+Hours: a Repo's Measured hours on a day are the time covered by its Claude sessions' message
+timestamps, with every gap over `--idle-hours` removed and overlapping sessions counted once.
+They are shared out over that day's Commit sessions by sqrt(changed lines) in 0.5 h units
+(`hours_source: "claude"`). A day with commits but no Claude session falls back to the commit
+estimate — (last - first commit) + `--lead-hours` — marked `hours_source: "commits"`. Commits
+still decide which work item a row maps to; Claude sessions only decide the hours.
 """
 import argparse
 import datetime as dt
 import json
+import math
 import os
+import pathlib
 import subprocess
 import sys
 
@@ -124,12 +135,103 @@ def sessions(cs, gap_h, lead_h):
     return out
 
 
+def projects_dir():
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return pathlib.Path(base) / "projects"
+
+
+def claude_activity(repos, since, until):
+    """{repo: {date: [(time, branch), ...]}} from every Claude session line written inside a Repo.
+
+    A line belongs to the Repo its `cwd` is in, so linked worktrees and subdirectories count for
+    the main Repo. A cwd that no longer exists (a removed worktree) is matched by path prefix.
+    """
+    lo = dt.date.fromisoformat(since)
+    hi = dt.date.fromisoformat(until)
+    floor = dt.datetime.combine(lo, dt.time.min).timestamp()
+    owner = {}
+
+    def repo_of(cwd):
+        if cwd not in owner:
+            real = os.path.realpath(cwd)
+            root = config.repo_root(real) if os.path.isdir(real) else None
+            if root is None:
+                inside = [r for r in repos if real == r or real.startswith(r + os.sep)]
+                root = max(inside, key=len) if inside else None
+            owner[cwd] = root if root in repos else None
+        return owner[cwd]
+
+    found = {}
+    root_dir = projects_dir()
+    if not root_dir.is_dir():
+        return found
+    for path in root_dir.rglob("*.jsonl"):
+        try:
+            if path.stat().st_mtime < floor:
+                continue  # last written before the range, so nothing in it can be inside
+            lines = path.open(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with lines:
+            for line in lines:
+                if '"timestamp"' not in line or '"cwd"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                    t = dt.datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00"))
+                    cwd = d["cwd"]
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if t.tzinfo is None or not isinstance(cwd, str):
+                    continue
+                t = t.astimezone()
+                if not (lo <= t.date() <= hi):
+                    continue
+                repo = repo_of(cwd)
+                if repo:
+                    found.setdefault(repo, {}).setdefault(t.date().isoformat(), []).append(
+                        (t, d.get("gitBranch") or ""))
+    return found
+
+
+def measure(events, idle_h):
+    """One day's events -> Measured hours, the spans they cover and the branches seen."""
+    spans = []
+    for t in sorted(t for t, _ in events):
+        if spans and (t - spans[-1][1]).total_seconds() <= idle_h * 3600:
+            spans[-1][1] = t
+        else:
+            spans.append([t, t])
+    hours = sum((b - a).total_seconds() for a, b in spans) / 3600
+    return {"hours": round_half(hours),
+            "spans": [{"start": a.strftime("%H:%M"), "end": b.strftime("%H:%M")}
+                      for a, b in spans],
+            "branches": sorted({b for _, b in events if b})}
+
+
+def share_hours(day_sessions, hours):
+    """Hand a day's Measured hours to its Commit sessions: 0.5 h units, weight sqrt(lines)."""
+    units = round(hours * 2)
+    weights = [math.sqrt(max(s["lines"], 0)) for s in day_sessions]
+    if sum(weights) == 0:
+        weights = [1.0] * len(day_sessions)
+    ideal = [units * w / sum(weights) for w in weights]
+    given = [math.floor(x) for x in ideal]
+    by_remainder = sorted(range(len(ideal)), key=lambda i: ideal[i] - given[i], reverse=True)
+    for i in by_remainder[:units - sum(given)]:
+        given[i] += 1
+    for s, u in zip(day_sessions, given):
+        s["estimated_hours"] = u * 0.5
+        s["hours_source"] = "claude"
+
+
 def main():
     ap = argparse.ArgumentParser()
     today = dt.date.today().isoformat()
     ap.add_argument("--since", default=today)
     ap.add_argument("--until", default=None)
     ap.add_argument("--repo", action="append", default=[])
+    ap.add_argument("--idle-hours", type=float, default=2.0)
     ap.add_argument("--gap-hours", type=float, default=2.0)
     ap.add_argument("--lead-hours", type=float, default=0.5)
     a = ap.parse_args()
@@ -141,8 +243,10 @@ def main():
         print()
         sys.exit(1)
     repos, missing = found
-    report = {"since": a.since, "until": until, "gap_hours": a.gap_hours,
-              "lead_hours": a.lead_hours, "repos": [], "missing_repos": missing}
+    report = {"since": a.since, "until": until, "idle_hours": a.idle_hours,
+              "gap_hours": a.gap_hours, "lead_hours": a.lead_hours, "repos": [],
+              "missing_repos": missing}
+    activity = claude_activity(repos, a.since, until)
     for root in sorted(repos):
         entry = {"repo": root}
         try:
@@ -156,12 +260,25 @@ def main():
         by_ref = {}
         for c in cs:
             by_ref.setdefault(c["ref"], []).append(c)
+        groups = [{"ref": ref, "sessions": sessions(v, a.gap_hours, a.lead_hours)}
+                  for ref, v in by_ref.items()]
+        by_day = {}
+        for g in groups:
+            for s in g["sessions"]:
+                s["hours_source"] = "commits"
+                by_day.setdefault(s["date"], []).append(s)
+        measured = []
+        for date, events in sorted(activity.get(root, {}).items()):
+            m = {"date": date, **measure(events, a.idle_hours), "has_commits": date in by_day}
+            if date in by_day:
+                share_hours(by_day[date], m["hours"])
+            measured.append(m)
         entry.update({
             "author": email,
             "current_branch": branch,
             "uncommitted": dirty,
-            "groups": [{"ref": ref, "sessions": sessions(v, a.gap_hours, a.lead_hours)}
-                       for ref, v in by_ref.items()],
+            "groups": groups,
+            "activity": measured,
         })
         report["repos"].append(entry)
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
