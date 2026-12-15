@@ -18,6 +18,23 @@ its hours by hand). Weight = sqrt(changed lines), so one huge diff does not take
 shortfall; when every eligible row has 0 lines the shortfall is split evenly. Shares are whole
 0.5 h units handed out by largest remainder, so a day never goes over the target.
 
+Work items: `tickets` maps a ticket to what the Platform says about it, and the output gains
+`ticket_summary`, one entry per ticket that has mapped rows, in first-row order:
+
+  "tickets": {"57379": {"subject": "...", "estimate": 16.0, "spent": 7.5,
+                        "status": "New", "status_id": 1, "assigned_to_me": true}},
+  "keep_status": ["57400"]                 # tickets the user said not to move
+
+  -> {"ticket": "57379", "subject": "...", "estimate": 16.0, "spent": 7.5, "this_run": 4.5,
+      "after": 12.0, "over_estimate": false, "status": "New",
+      "status_change": "apply", "status_to": {"id": 7, "name": "開發處理中"}}
+
+`this_run` is the ticket's hours in this timesheet after Top-up; `after` = spent + this_run.
+`status_change` is set only when the ticket is in the Status change's `from` status and gets
+hours in this run: "apply" (move it after its time entries are created), "not_mine" (assigned
+to someone else, left alone) or "kept" (listed in `keep_status`); otherwise null. The Status
+change comes from the config unless rows.json carries `status_change` itself.
+
 Any other top-level keys and row fields pass through unchanged, so the output can go straight to
 render.py.
 """
@@ -49,6 +66,33 @@ def allocate_day(rows, shortfall_units):
         r["hours"] = r["base_hours"] + r["added_hours"]
 
 
+def ticket_summary(data, rows, change):
+    tickets = {str(k): v for k, v in data.get("tickets", {}).items()}
+    keep = {str(t) for t in data.get("keep_status", [])}
+    out = {}
+    for r in rows:
+        if not r.get("allocatable", True) or not r.get("ticket"):
+            continue
+        key = str(r["ticket"])
+        info = tickets.get(key, {})
+        s = out.setdefault(key, {
+            "ticket": key, "subject": info.get("subject") or r.get("subject"),
+            "estimate": info.get("estimate"), "spent": info.get("spent"), "this_run": 0.0})
+        s["this_run"] += r["hours"]
+    for key, s in out.items():
+        info = tickets.get(key, {})
+        s["after"] = None if s["spent"] is None else s["spent"] + s["this_run"]
+        s["over_estimate"] = (s["estimate"] is not None and s["after"] is not None
+                              and s["after"] > s["estimate"])
+        s["status"] = info.get("status")
+        s["status_change"] = None
+        if change and s["this_run"] > 0 and info.get("status_id") == change["from"]["id"]:
+            s["status_change"] = ("kept" if key in keep
+                                  else "apply" if info.get("assigned_to_me") else "not_mine")
+            s["status_to"] = change["to"]
+    return list(out.values())
+
+
 def main():
     data = json.load(open(sys.argv[1]))
     # The Daily target comes from Setup unless rows.json overrides it.
@@ -74,7 +118,11 @@ def main():
         summary[date] = {"logged": already, "before": planned, "after": final,
                          "total_after": already + final, "over_target": already + planned > target}
 
-    json.dump({**data, "target_hours": target, "days": summary, "rows": rows},
+    # Likewise the Status change; rows.json may carry its own, null included.
+    change = data["status_change"] if "status_change" in data \
+        else config.load().get("status_change")
+    json.dump({**data, "target_hours": target, "status_change": change, "days": summary,
+               "rows": rows, "ticket_summary": ticket_summary(data, rows, change)},
               sys.stdout, ensure_ascii=False, indent=2)
     print()
 

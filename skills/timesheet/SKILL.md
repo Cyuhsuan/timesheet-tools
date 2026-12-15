@@ -1,24 +1,25 @@
 ---
 name: timesheet
 description: |
-  Batch time logging: collect the user's commits from every repo in their saved Scope (檢查範圍), map them to work items on the time-tracking platform (Redmine today), top each day up to the Daily target (8 h by default) across the day's changes, draft a timesheet for review, and post time entries only after the user approves.
+  Batch time logging: collect the user's commits from every repo in their saved Scope (檢查範圍), map them to work items on the time-tracking platform (Redmine today), top each day up to the Daily target (8 h by default) across the day's changes, draft a timesheet for review that also lists each work item's estimated and already-logged hours, and only after the user approves post the time entries and move not-started work items to in progress.
   TRIGGER — load this skill BEFORE any other action whenever the prompt says 報工時, 記工時, 填工時, 補工時, 工時清單, 今天做了什麼要報, timesheet, log time / log hours, or asks to turn today's (or a date range's) commits into time entries (Redmine or otherwise). Takes precedence over the general `redmine` skill for these requests.
-  Also TRIGGER for Setup or the Scope: 設定報工時, 報工時設定, 改每日目標, 改活動, 檢查範圍, 報工時範圍, 加入/移除 repo 到報工時, 從 Herdr 匯入, list timesheet repos.
+  Also TRIGGER for Setup or the Scope: 設定報工時, 報工時設定, 改每日目標, 改活動, 狀態變更設定, 檢查範圍, 報工時範圍, 加入/移除 repo 到報工時, 從 Herdr 匯入, list timesheet repos.
   SKIP for a single ad-hoc time entry the user fully specifies (issue, hours, activity) — use `redmine` for that.
 ---
 
 # Timesheet
 
-Three jobs: **Setup** (Platform, Activities, Daily target), editing the **Scope** (the saved
+Three jobs: **Setup** (Platform, Activities, Daily target, Status change), editing the **Scope** (the saved
 list of Repos to collect from), and running a timesheet. A timesheet run is five stages, in
-order. Never skip stage 4's review, and never post in stage 5 without an explicit go-ahead in
-the current turn.
+order. Never skip stage 4's review, and never post or change a status in stage 5 without an
+explicit go-ahead in the current turn.
 
 `<skill-dir>` below is this skill's base directory, shown when the skill loads. Scripts and
 references are resolved from it, never from a fixed install path.
 
 Everything Platform-specific — credentials, connection check, how to fetch candidates,
-Activities and already-logged hours, the submit call — lives in the Platform file
+Activities, statuses and already-logged hours, the submit and status calls — lives in the
+Platform file
 `<skill-dir>/platforms/<platform>.md`, where `<platform>` is the config's `platform`. Read it
 before stage 1 (or during Setup, once the Platform is chosen) and follow its sections where this
 file names them.
@@ -37,21 +38,27 @@ Run Setup when the user asks (「設定報工時」), or automatically when stag
 3. **Activities**: fetch the Platform file's **Activity list** and ask the user which Activity
    to use for each of `development` (the default for every row), `review` and `discussion`.
 4. **Daily target**: ask, defaulting to 8 h (0.5 h steps).
-5. Write it all in one call:
+5. **Status change**: fetch the Platform file's **Status list** and ask which status means
+   not started (`from`) and which means in progress (`to`), plus the option not to change
+   statuses at all (`"status_change": null`).
+6. Write it all in one call:
 
    ```bash
    python3 <skill-dir>/scripts/config.py setup '{"platform": "redmine", "target_hours": 8,
      "activities": {"development": {"id": 9, "name": "程式開發"},
                     "review": {"id": 11, "name": "Code Review(審核)"},
-                    "discussion": {"id": 12, "name": "問題討論"}}}'
+                    "discussion": {"id": 12, "name": "問題討論"}},
+     "status_change": {"from": {"id": 1, "name": "New"},
+                       "to": {"id": 7, "name": "開發處理中"}}}'
    ```
 
-6. If the Scope is empty (`scope_size` 0 in the result), offer 「從 Herdr 匯入」 when inside Herdr
+7. If the Scope is empty (`scope_size` 0 in the result), offer 「從 Herdr 匯入」 when inside Herdr
    (`HERDR_ENV=1`), otherwise offer to add the current directory — see **Scope**.
 
 Later single changes: `config.py set-target <hours>` (「每日目標改 7.5」), `config.py
 set-activities '<json>'` (all three uses, after showing the Activity list again),
-`config.py show` to display the settings. URLs and API keys stay in environment variables and
+`config.py set-status-change '<json>'` or `config.py set-status-change off` (after showing
+the Status list again), `config.py show` to display the settings. URLs and API keys stay in environment variables and
 never go into the config.
 
 ## Scope
@@ -81,6 +88,10 @@ python3 <skill-dir>/scripts/config.py check
 
 `ready: false` → run **Setup** first, then continue here. Then run the Platform file's
 **Preflight**; stop with a clear message if it fails.
+
+`status_change: "unset"` means the user has never been asked (a config from before the Status
+change existed): do Setup step 5 alone, save the answer with `config.py set-status-change`,
+then continue. `"off"` is a decision — do not ask again.
 
 Date range: whatever the user said ("昨天", "這週", a date). Default today. Say the resolved
 dates back in the first line of the reply.
@@ -139,6 +150,10 @@ For each branch group, take the first rule that matches and record which one:
 
 Never guess between multiple candidates. 未對應 rows go to the user in stage 4.
 
+For every work item a row maps to, keep what the Platform file's **Work item details** section
+names: subject, estimated hours, hours already logged, status, and whether it is assigned to
+the user. Stage 4 needs them.
+
 Merge sessions that map to the same work item on the same date into one row; keep the session
 times in the 依據 column.
 
@@ -159,6 +174,9 @@ scratchpad; the scripts do all arithmetic and all formatting.
  "logged": {"2026-10-01": 1.0},
  "existing_entries": [{"ticket": "57379", "date": "2026-10-01"}],
  "missing_repos": [],
+ "tickets": {"57379": {"subject": "開發-B1-7-0 公司治理", "estimate": 16.0, "spent": 7.5,
+                       "status": "New", "status_id": 1, "assigned_to_me": true}},
+ "keep_status": [],
  "rows": [{"id": "57379@2026-10-01", "date": "2026-10-01", "hours": 2.0, "lines": 11237,
            "allocatable": true, "locked": false,
            "ticket": "57379", "subject": "開發-B1-7-0 公司治理", "activity": "9 程式開發",
@@ -177,6 +195,12 @@ scratchpad; the scripts do all arithmetic and all formatting.
 - `logged` = hours already on the Platform per date; `existing_entries` = the ticket+date pairs
   already there. Both from the **Already logged** call.
 - `missing_repos` = collect.py's `missing_repos`, as-is.
+- `tickets` = one entry per work item that has a row, from **Work item details**: `estimate`
+  and `spent` are the work item's own figures as the Platform reports them now (`null` when it
+  has no estimate) — never add this run's hours yourself. `assigned_to_me: false` for a work
+  item assigned to someone else or to nobody.
+- `keep_status` = tickets the user said not to move (「#57379 不轉」); empty on the first draft.
+- Leave out `status_change`: allocate.py takes the Status change from the config.
 - `allocatable: false` and no `ticket` for 未對應 rows — they get nothing and do not count
   toward the day.
 - `locked: true` for any row whose hours the user set by hand — it keeps exactly that value.
@@ -205,13 +229,21 @@ and rerun both scripts.
 What the scripts guarantee: Top-up fills each day's shortfall (target − logged − planned) in whole
 0.5 h units, split by √(changed lines) with largest remainder; days already over target are
 left alone; days with no commits get no rows. The md file always has the same 11 columns, the
-per-day totals, and the ⚠ list (未對應, ticket+date already logged, over target, overlapping
-sessions across Repos, missing Repos).
+per-day totals, the per-ticket table, and the ⚠ list (未對應, ticket+date already logged, over
+target, over the work item's estimate, a not-started work item that is not the user's,
+overlapping sessions across Repos, missing Repos).
+
+The per-ticket table (票的工時與狀態) has one line per work item: 預計 (its estimate), 已報 (hours
+on the Platform before this run), 本次 (this timesheet, after Top-up), 送出後 (已報 + 本次, ⚠ when
+over the estimate) and 狀態. A 狀態 of `New → 開發處理中` is a Status change that stage 5 will
+make: the work item is in the `from` status, is assigned to the user, and gets hours in this
+run. Work items assigned to someone else are never moved.
 
 Then stop and wait. The user edits the md file or replies with changes; re-read the file before
 stage 5. Carry every change back into `rows.json`: a changed 時數 becomes a `locked` row, a
-newly mapped work item becomes allocatable with its ticket. Rerun both scripts and show the new
-md before asking for 送出.
+newly mapped work item becomes allocatable with its ticket and gains its `tickets` entry, a
+work item the user does not want moved goes into `keep_status`. Rerun both scripts and show the
+new md before asking for 送出.
 
 ## 5. Submit
 
@@ -222,3 +254,11 @@ Post each row with the Platform file's **Submit** section and report per row as 
 failure, report the error body for that row, continue with the rest, and do **not** retry
 automatically — a timeout does not prove the entry was not created; check with the **Already
 logged** call before re-sending.
+
+Then the Status changes. The 送出 for the table covers them — do not ask again. Take the
+entries of `allocated.json`'s `ticket_summary` whose `status_change` is `"apply"`; no other
+work item's status is touched. For each, if at least one of its time entries was created in
+this run, move it to `status_to` with the Platform file's **Change status** section; if none
+was created, leave it and say so. Report every one: moved (old → new status), skipped, or
+failed with the error body. A failed Status change is not retried and does not undo the time
+entries.

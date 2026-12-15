@@ -5,6 +5,7 @@ Usage:
   config.py show | check | list
   config.py add <path> | remove <path> | import-herdr [--workspace <id>]
   config.py setup <json> | set-platform <name> | set-activities <json> | set-target <hours>
+  config.py set-status-change <json> | set-status-change off
 
 The config lives at $XDG_CONFIG_HOME/timesheet-tools/config.json (default ~/.config/...).
 Every command prints JSON to stdout and exits 1, changing nothing, when it fails or rejects its
@@ -15,6 +16,12 @@ Platform's {"id", "name"}, and `target_hours` (Daily target, default 8). `setup`
 at once so a failed Setup never leaves a half-written config; the `set-*` commands change one.
 Changing the Platform clears `activities`, which belong to the old Platform. URLs, API keys and
 emails are never stored here.
+
+`status_change` is the Status change applied when time is logged on a work item that has not
+been started: {"from": {"id", "name"}, "to": {"id", "name"}}, both Platform statuses. Stored
+as null it is switched off; a config without the key has never been asked (`check` reports
+"unset"). `setup` leaves it alone unless its JSON carries the key. Changing the Platform
+removes it together with `activities`.
 
 `import-herdr` is a one-time Import: the Repos open in a Herdr workspace (default: the current
 one) are added under the same rules as `add`. Later changes in Herdr never alter the Scope.
@@ -126,7 +133,14 @@ def check(data):
     missing = [k for k in ("platform", "activities") if not data.get(k)]
     return {"ready": not missing, "missing": missing, "platform": data.get("platform"),
             "target_hours": data.get("target_hours", DEFAULT_TARGET),
+            "status_change": status_change_state(data),
             "scope_size": len(data["scope"])}
+
+
+def status_change_state(data):
+    if "status_change" not in data:
+        return "unset"
+    return data["status_change"] or "off"
 
 
 def parse_platform(name):
@@ -158,11 +172,33 @@ def parse_target(raw):
     return h
 
 
+def parse_status_change(raw):
+    if raw is None or raw == "off":
+        return None
+    change = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(change, dict) or set(change) != {"from", "to"}:
+        raise ValueError('status change must be {"from": {...}, "to": {...}} or off')
+    out = {}
+    for end in ("from", "to"):
+        s = change[end]
+        if not isinstance(s, dict) or not isinstance(s.get("id"), int) or not s.get("name"):
+            raise ValueError(f"status change {end} must be {{\"id\": <int>, \"name\": <str>}}")
+        out[end] = {"id": s["id"], "name": str(s["name"])}
+    if out["from"]["id"] == out["to"]["id"]:
+        raise ValueError("status change needs two different statuses")
+    return out
+
+
 def setup(data, raw):
     s = json.loads(raw)
-    data["platform"] = parse_platform(s.get("platform"))
-    data["activities"] = parse_activities(s.get("activities"))
-    data["target_hours"] = parse_target(s.get("target_hours", DEFAULT_TARGET))
+    platform = parse_platform(s.get("platform"))
+    activities = parse_activities(s.get("activities"))
+    target = parse_target(s.get("target_hours", DEFAULT_TARGET))
+    if "status_change" in s:
+        data["status_change"] = parse_status_change(s["status_change"])
+    elif data.get("platform") != platform:
+        data.pop("status_change", None)
+    data["platform"], data["activities"], data["target_hours"] = platform, activities, target
     return check(data)
 
 
@@ -170,6 +206,7 @@ def set_platform(data, name):
     name = parse_platform(name)
     if data.get("platform") != name:
         data.pop("activities", None)
+        data.pop("status_change", None)
     data["platform"] = name
     return check(data)
 
@@ -182,6 +219,11 @@ def set_activities(data, raw):
 def set_target(data, raw):
     data["target_hours"] = parse_target(raw)
     return {"target_hours": data["target_hours"]}
+
+
+def set_status_change(data, raw):
+    data["status_change"] = parse_status_change(raw)
+    return {"status_change": status_change_state(data)}
 
 
 def run(cmd, rest, data):
@@ -204,7 +246,8 @@ def run(cmd, rest, data):
             return r, False, 1
         return r, bool(r["added"]), 0
     setters = {"setup": setup, "set-platform": set_platform,
-               "set-activities": set_activities, "set-target": set_target}
+               "set-activities": set_activities, "set-target": set_target,
+               "set-status-change": set_status_change}
     if cmd in setters and len(rest) == 1:
         try:
             return setters[cmd](data, rest[0]), True, 0

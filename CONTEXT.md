@@ -36,6 +36,18 @@ _Avoid_: log, worklog row
 The Platform's category for a Time entry (development, code review, discussion), chosen per row.
 _Avoid_: type, category
 
+**Estimate** (預計工時):
+The hours a work item is planned to take, as recorded on the Platform; a work item may have none.
+_Avoid_: estimated hours (collect.py uses that name for a Commit session's share), budget
+
+**Logged hours** (已報工時):
+The hours already on the Platform for a work item, from every user, before this run.
+_Avoid_: 已開發工時, spent, used hours
+
+**Status change** (狀態變更):
+Moving a work item from the configured not-started status to the configured in-progress status once time has been logged on it in a run. Only for work items assigned to the user.
+_Avoid_: transition, 轉單, auto-start
+
 ### Timesheet
 
 **Daily target** (每日目標):

@@ -16,12 +16,14 @@ Input is allocate.py's output; it passes through everything rows.json carried:
     "summary": "...", "basis": "14:19–15:47 d26b18a…378e3fa (7)", "mapping": "明確票號",
     "sessions": [{"repo": "/path/a", "start": "14:19", "end": "15:47"}]
   }],
+  "ticket_summary": [{...}],                      # from allocate.py, one entry per ticket
   "existing_entries": [{"ticket": "57379", "date": "2026-10-01"}],   # already on the Platform
   "missing_repos": [{"repo": "/path/gone", "reason": "path does not exist"}]   # from collect.py
 }
 
 Unmapped rows have `allocatable: false` and no ticket. Output: the 11-column table, the per-day
-totals, the ⚠ list and the Top-up note. The model never formats any of these by hand.
+totals, the per-ticket hours and status table, the ⚠ list and the closing notes. The model never
+formats any of these by hand.
 """
 import json
 import sys
@@ -70,6 +72,34 @@ def day_totals(days, target):
     return lines
 
 
+def optional_hours(h):
+    return None if h is None else hours(h)
+
+
+def status_cell(t):
+    status = t.get("status")
+    change = t.get("status_change")
+    if change == "apply":
+        return f"{status} → {t['status_to']['name']}"
+    if change == "kept":
+        return f"{status}（不轉）"
+    if change == "not_mine":
+        return f"{status}（非本人的票，不轉）"
+    return status
+
+
+def ticket_table(summary):
+    lines = ["| 票號 | 主旨 | 預計 | 已報 | 本次 | 送出後 | 狀態 |", "|---|---|---|---|---|---|---|"]
+    for t in summary:
+        after = optional_hours(t.get("after"))
+        if after and t.get("over_estimate"):
+            after += " ⚠"
+        values = [f"#{t['ticket']}", t.get("subject"), optional_hours(t.get("estimate")),
+                  optional_hours(t.get("spent")), hours(t["this_run"]), after, status_cell(t)]
+        lines.append("| " + " | ".join(cell(v) for v in values) + " |")
+    return lines
+
+
 def overlaps(rows):
     """Sessions in different Repos on the same date whose times intersect."""
     found = []
@@ -101,6 +131,12 @@ def warnings(data, rows):
         if d.get("over_target"):
             out.append(f"{date} 已在平台 {hours(d['logged'])} + 本次估算 {hours(d['before'])}"
                        f" 超過每日目標 {hours(target)}，未補分配")
+    for t in data.get("ticket_summary", []):
+        if t.get("over_estimate"):
+            out.append(f"#{t['ticket']} 送出後累計 {hours(t['after'])} 超過預計工時 "
+                       f"{hours(t['estimate'])}")
+        if t.get("status_change") == "not_mine":
+            out.append(f"#{t['ticket']} 目前是 {t['status']}，不是指派給你的票，不會轉狀態")
     for date, a, b in overlaps(rows):
         out.append(f"{date} {a['repo']} {a['start']}–{a['end']} 與 {b['repo']} "
                    f"{b['start']}–{b['end']} 時段重疊（平行作業，請決定是否都計入）")
@@ -118,9 +154,13 @@ def render(data):
     out += table(rows) if rows else ["（此區間沒有任何 commit）"]
     out += ["", f"### 每日合計（目標 {hours(target)} h）", ""]
     out += day_totals(data.get("days", {}), target) if data.get("days") else ["（無）"]
+    out += ["", "### 票的工時與狀態", ""]
+    out += ticket_table(data["ticket_summary"]) if data.get("ticket_summary") else ["（無）"]
     out += ["", "### ⚠ 注意", ""]
     out += [f"- {w}" for w in warnings(data, rows)] or ["- 無"]
     out += ["", "補分配依改動行數的 √ 比例分配，不是實測時間；說「指定某列時數」可鎖定該列並重新分配其餘列。"]
+    out += ["", "已報是平台上這張票目前的累計工時。狀態欄有「→」的票，會在它的工時送出成功後轉狀態；"
+                "說「#票號 不轉」可排除。"]
     return "\n".join(out) + "\n"
 
 
