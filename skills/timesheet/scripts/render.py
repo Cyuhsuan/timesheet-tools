@@ -131,7 +131,13 @@ def warnings(data, rows):
         if d.get("over_target"):
             out.append(f"{date} 已在平台 {hours(d['logged'])} + 本次估算 {hours(d['before'])}"
                        f" 超過每日目標 {hours(target)}，未補分配")
+        if d.get("unplaced"):
+            out.append(f"{date} 有 {hours(d['unplaced'])} 沒有票可以分配：當天可分配的票都已到預計工時；"
+                       "請指定其他票，或指定某列時數")
     for t in data.get("ticket_summary", []):
+        if t.get("cut"):
+            out.append(f"#{t['ticket']} 的估算工時超出預計工時 {hours(t['estimate'])}，"
+                       f"已減 {hours(t['cut'])}")
         if t.get("over_estimate"):
             out.append(f"#{t['ticket']} 送出後累計 {hours(t['after'])} 超過預計工時 "
                        f"{hours(t['estimate'])}")
@@ -158,7 +164,8 @@ def render(data):
     out += ticket_table(data["ticket_summary"]) if data.get("ticket_summary") else ["（無）"]
     out += ["", "### ⚠ 注意", ""]
     out += [f"- {w}" for w in warnings(data, rows)] or ["- 無"]
-    out += ["", "補分配依改動行數的 √ 比例分配，不是實測時間；說「指定某列時數」可鎖定該列並重新分配其餘列。"]
+    out += ["", "補分配依改動行數的 √ 比例分配，不是實測時間；說「指定某列時數」可鎖定該列並重新分配其餘列。"
+                "分配不會讓票超過預計工時，補分配為負數表示超出的部分已移出這張票。"]
     out += ["", "已報是平台上這張票目前的累計工時。狀態欄有「→」的票，會在它的工時送出成功後轉狀態；"
                 "說「#票號 不轉」可排除。"]
     return "\n".join(out) + "\n"

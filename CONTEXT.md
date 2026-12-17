@@ -71,7 +71,7 @@ The review table of proposed Time entries for a date range, shown before anythin
 _Avoid_: draft, report
 
 **Top-up** (補分配):
-Hours added to a day's rows so the day reaches the target, split by changed lines rather than measured time.
+Hours added to a day's rows so the day reaches the target, split by changed lines rather than measured time. It never takes a work item over its Estimate.
 _Avoid_: padding, fill
 
 **Unmapped** (未對應):

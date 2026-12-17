@@ -115,14 +115,26 @@ class TicketSummary(unittest.TestCase):
 
     def test_one_entry_per_ticket_summing_its_rows_after_top_up(self):
         first, second = self.summary(FULL)
-        self.assertEqual((first["ticket"], first["this_run"], first["after"]), ("57379", 5.5, 6.5))
+        # 57379 has 3.0 left of its estimate: 2.0 + 1.0 over the two days, so 57400 takes the Top-up
+        self.assertEqual((first["ticket"], first["this_run"], first["after"]), ("57379", 3.0, 4.0))
         self.assertEqual((second["ticket"], second["this_run"], second["after"]),
-                         ("57400", 2.5, 5.5))
+                         ("57400", 5.0, 8.0))
 
     def test_over_estimate_only_when_an_estimate_exists(self):
-        first, second = self.summary(FULL)
-        self.assertTrue(first["over_estimate"])       # 1.0 + 5.5 > 4.0
-        self.assertFalse(second["over_estimate"])     # no estimate on the ticket
+        data = one_ticket({**NEW, "estimate": 2.0})
+        data["rows"][0]["locked"] = True              # only hours set by hand can go over
+        t, = self.summary(data)
+        self.assertTrue(t["over_estimate"])           # 1.0 + 2.0 > 2.0
+        self.assertIn("- #1 送出後累計 3.0 超過預計工時 2.0", render(data))
+        t, = self.summary(one_ticket({**NEW, "estimate": None}))
+        self.assertFalse(t["over_estimate"])
+
+    def test_hours_cut_to_fit_the_estimate_are_reported(self):
+        data = one_ticket({**NEW, "estimate": 2.0})
+        text = render(data)
+        self.assertIn("| 2.0 | -1.0 | 1.0 |", text)
+        self.assertIn("- #1 的估算工時超出預計工時 2.0，已減 1.0", text)
+        self.assertIn(f"- {D1} 有 1.0 沒有票可以分配", text)
 
     def test_exactly_reaching_the_estimate_is_not_over(self):
         t, = self.summary(one_ticket({**NEW, "estimate": 3.0}, status_change=CHANGE))

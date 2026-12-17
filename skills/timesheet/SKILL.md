@@ -197,7 +197,8 @@ scratchpad; the scripts do all arithmetic and all formatting.
 - `missing_repos` = collect.py's `missing_repos`, as-is.
 - `tickets` = one entry per work item that has a row, from **Work item details**: `estimate`
   and `spent` are the work item's own figures as the Platform reports them now (`null` when it
-  has no estimate) — never add this run's hours yourself. `assigned_to_me: false` for a work
+  has no estimate) — never add this run's hours yourself. They set how many hours the work item
+  can still take, so never leave them out. `assigned_to_me: false` for a work
   item assigned to someone else or to nobody.
 - `keep_status` = tickets the user said not to move (「#57379 不轉」); empty on the first draft.
 - Leave out `status_change`: allocate.py takes the Status change from the config.
@@ -228,9 +229,13 @@ and rerun both scripts.
 
 What the scripts guarantee: Top-up fills each day's shortfall (target − logged − planned) in whole
 0.5 h units, split by √(changed lines) with largest remainder; days already over target are
-left alone; days with no commits get no rows. The md file always has the same 11 columns, the
+left alone; days with no commits get no rows. A work item with an estimate never gets more than
+estimate − already logged, over the whole run: hours that do not fit, measured ones included, move
+to the same day's other work items with room (a negative 補分配 marks the row they left), and when
+none has room the day stays short with a ⚠. Never raise an estimate, lock a row or remap one
+yourself to fill such a day — the user decides. Only a `locked` row can go over. The md file always has the same 11 columns, the
 per-day totals, the per-ticket table, and the ⚠ list (未對應, ticket+date already logged, over
-target, over the work item's estimate, a not-started work item that is not the user's,
+target, cut to fit or over the work item's estimate, hours no work item had room for, a not-started work item that is not the user's,
 overlapping sessions across Repos, missing Repos).
 
 The per-ticket table (票的工時與狀態) has one line per work item: 預計 (its estimate), 已報 (hours

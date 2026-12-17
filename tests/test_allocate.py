@@ -14,9 +14,10 @@ def row(id, hours, lines, date=DAY, **flags):
     return {"id": id, "date": date, "hours": hours, "lines": lines, **flags}
 
 
-def allocate(rows, logged=None, target=8):
+def allocate(rows, logged=None, target=8, tickets=None):
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-        json.dump({"target_hours": target, "logged": logged or {}, "rows": rows}, f)
+        json.dump({"target_hours": target, "logged": logged or {}, "rows": rows,
+                   "tickets": tickets or {}}, f)
     out = subprocess.run([sys.executable, str(SCRIPT), f.name],
                          capture_output=True, text=True, check=True).stdout
     pathlib.Path(f.name).unlink()
@@ -85,6 +86,58 @@ class TopUp(unittest.TestCase):
     def test_target_hours_comes_from_input(self):
         r = allocate([row("a", 1.0, 10)], target=6)
         self.assertEqual(r["by_id"]["a"]["hours"], 6.0)
+
+
+class EstimateCap(unittest.TestCase):
+    """No ticket is given more than its estimate minus what is already logged on it."""
+
+    def hours(self, result):
+        return {k: r["hours"] for k, r in result["by_id"].items()}
+
+    def test_top_up_stops_at_the_estimate_and_spills_to_the_others(self):
+        r = allocate([row("a", 1.0, 10000, ticket="1"), row("b", 1.0, 1, ticket="2")],
+                     tickets={"1": {"estimate": 5.0, "spent": 3.0}})
+        self.assertEqual(self.hours(r), {"a": 2.0, "b": 6.0})
+        self.assertEqual(r["days"][DAY]["unplaced"], 0.0)
+
+    def test_the_rows_own_hours_are_cut_and_moved(self):
+        r = allocate([row("a", 5.0, 100, ticket="1"), row("b", 3.0, 100, ticket="2")],
+                     tickets={"1": {"estimate": 4.0, "spent": 2.0}})
+        self.assertEqual(self.hours(r), {"a": 2.0, "b": 6.0})
+        self.assertEqual(r["by_id"]["a"]["added_hours"], -3.0)
+
+    def test_a_day_over_target_keeps_its_total_when_hours_move(self):
+        r = allocate([row("a", 6.0, 100, ticket="1"), row("b", 4.0, 100, ticket="2")],
+                     tickets={"1": {"estimate": 5.0, "spent": 0}})
+        self.assertEqual(self.hours(r), {"a": 5.0, "b": 5.0})
+
+    def test_the_day_stays_short_when_every_ticket_is_full(self):
+        r = allocate([row("a", 1.0, 100, ticket="1"), row("b", 1.0, 100, ticket="2")],
+                     tickets={"1": {"estimate": 2.0, "spent": 0}, "2": {"estimate": 3.0, "spent": 4.0}})
+        self.assertEqual(self.hours(r), {"a": 2.0, "b": 0.0})
+        self.assertEqual(r["days"][DAY]["unplaced"], 6.0)
+
+    def test_the_room_is_shared_over_dates_and_own_hours_come_before_top_up(self):
+        r = allocate([row("a", 1.0, 10, ticket="1"),
+                      row("b", 3.0, 10, ticket="1", date="2026-10-02")],
+                     tickets={"1": {"estimate": 5.0, "spent": 0}})
+        self.assertEqual(self.hours(r), {"a": 2.0, "b": 3.0})
+
+    def test_a_locked_row_is_never_cut_and_uses_the_room_first(self):
+        r = allocate([row("a", 1.0, 10, ticket="1"),
+                      row("b", 6.0, 10, ticket="1", date="2026-10-02", locked=True)],
+                     tickets={"1": {"estimate": 5.0, "spent": 0}})
+        self.assertEqual(self.hours(r), {"a": 0.0, "b": 6.0})
+
+    def test_room_is_rounded_down_to_half_hours(self):
+        r = allocate([row("a", 1.0, 10, ticket="1")],
+                     tickets={"1": {"estimate": 4.0, "spent": 1.25}})
+        self.assertEqual(self.hours(r), {"a": 2.5})
+
+    def test_no_estimate_means_no_limit(self):
+        r = allocate([row("a", 1.0, 10, ticket="1")],
+                     tickets={"1": {"estimate": None, "spent": 30.0}})
+        self.assertEqual(self.hours(r), {"a": 8.0})
 
 
 if __name__ == "__main__":
